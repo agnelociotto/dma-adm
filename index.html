@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>DMA ADM</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='20' fill='%23263238'/%3E%3Cpath fill='%23FFC107' d='M54 26 78 35v19c0 14-10.5 25-24 30-13.5-5-24-16-24-30V35Z'/%3E%3Cpath fill='%23263238' d='M42 64h6V54h-6zM51 64h6V44h-6zM60 64h6V50h-6z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="top" hidden>
+    <div>
+      <strong>DMA ADM</strong>
+      <span id="who" class="muted"></span>
+    </div>
+    <nav id="tabs">
+      <button data-tab="painel" class="on">Painel</button>
+      <button data-tab="usuarios">Usuários</button>
+      <button data-tab="arvore">Indicações</button>
+      <button data-tab="variaveis">Variáveis</button>
+    </nav>
+    <button id="sair" class="link">Sair</button>
+  </header>
+
+  <main id="main">
+    <section id="login" class="card narrow" hidden>
+      <h1>DMA ADM</h1>
+      <p class="muted">Gerenciamento do DMA. Entre com a mesma conta do app. Só contas Master e Administrador têm acesso.</p>
+      <form id="form-login">
+        <label>E-mail <input id="email" type="email" autocomplete="username" required></label>
+        <label>Senha <input id="senha" type="password" autocomplete="current-password" required></label>
+        <p id="erro-login" class="erro"></p>
+        <button type="submit" class="primary">Entrar</button>
+      </form>
+    </section>
+    <section id="conteudo"></section>
+  </main>
+
+  <dialog id="dialogo"></dialog>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
