@@ -115,7 +115,7 @@ function message(html, withExit) {
   $("#conteudo").innerHTML = `<div class="card narrow center"><p>${html}</p>${withExit ? `<button class="ghost" onclick="logout()">Sair</button>` : ""}</div>`;
 }
 
-const TABS = { painel: dashboard, usuarios: users, arvore: tree, variaveis: settings };
+const TABS = { painel: dashboard, atividade: activity, usuarios: users, arvore: tree, variaveis: settings };
 
 async function openTab(name) {
   if (!TABS[name]) name = "painel";
@@ -190,6 +190,126 @@ async function dashboard(box) {
     ${tiles([["Este mês", money(d.receita?.mes)], ["Mês anterior", money(d.receita?.mes_anterior)], ["Total", money(d.receita?.total)],
              ["Previsão por mês (assinantes de hoje)", forecast]])}`;
   $("#atualizar").onclick = () => openTab("painel");
+}
+
+// ---------------------------------------------------------------- Atividade dos motoristas
+
+/** Dia no Brasil (AAAA-MM-DD), n dias atrás. */
+const dayAgo = (n) => new Date(Date.now() - n * 86400000).toLocaleDateString("en-CA", { timeZone: ZONE });
+/** Data sem hora (AAAA-MM-DD) para dd/mm/aaaa, sem passar por fuso. */
+const plainDate = (v) => String(v).split("-").reverse().join("/");
+const percent = (part, total) => (total ? `${Math.round((part * 100) / total)}%` : "—");
+const hours = (minutes) => `${num(Math.floor(minutes / 60))}h${String(Math.round(minutes % 60)).padStart(2, "0")}`;
+const PLATFORMS = { UBER: "Uber", 99: "99", PARTICULAR: "Particular", OUTRA: "Não identificada" };
+const PERIODS = {
+  hoje: ["Hoje", () => [dayAgo(0), dayAgo(0)]],
+  ontem: ["Ontem", () => [dayAgo(1), dayAgo(1)]],
+  dias7: ["7 dias", () => [dayAgo(6), dayAgo(0)]],
+  dias30: ["30 dias", () => [dayAgo(29), dayAgo(0)]],
+  mes: ["Este mês", () => [`${dayAgo(0).slice(0, 8)}01`, dayAgo(0)]],
+};
+const COLUMNS = [["recebidas", "Chamadas"], ["aceitas", "Aceitas"], ["taxa", "Aceitação"], ["recusadas", "Recusadas"], ["interesse", "Só interesse"],
+  ["sem_resposta", "Sem resposta"], ["finalizadas", "Viagens feitas"], ["canceladas", "Canceladas"], ["minutos", "Jornada"]];
+
+async function activity(box) {
+  let period = "dias7";
+  let [from, to] = PERIODS[period][1]();
+  let list = [];
+  let sort = "recebidas";
+  let query = "";
+  let request = 0;
+  box.innerHTML = `
+    <div class="chips" id="periodos"></div>
+    <div class="row"><label class="date">De <input type="date" id="de"></label><label class="date">Até <input type="date" id="ate"></label></div>
+    <p class="erro" id="erro-atividade"></p>
+    <div id="totais"></div>
+    <input id="busca-atividade" placeholder="Buscar motorista" style="margin:12px 0">
+    <div class="card scroll"><table><thead><tr><th>Motorista</th>${COLUMNS.map(([k, name]) => `<th class="n"><button class="sort" data-sort="${k}">${name}</button></th>`).join("")}</tr></thead><tbody id="linhas-atividade"></tbody></table></div>
+    <p class="muted">Chamadas são as que o DMA leu na tela do motorista. As que tocaram com o DMA desligado não aparecem, então o número real pode ser maior.
+      Aceitas e recusadas vêm do botão tocado no card do DMA. Só interesse é quem tocou em Tenho interesse e ficou sem a viagem.
+      Viagens feitas incluem as digitadas à mão e as particulares, por isso podem passar das aceitas.</p>`;
+
+  const render = () => {
+    box.querySelectorAll("[data-sort]").forEach((b) => b.classList.toggle("on", b.dataset.sort === sort));
+    const q = query.trim().toLowerCase();
+    const rank = (u) => (sort === "taxa" ? (u.recebidas ? u.aceitas / u.recebidas : -1) : u[sort]);
+    const shown = list.filter((u) => !q || [u.nome, u.email].some((v) => (v || "").toLowerCase().includes(q))).sort((a, b) => rank(b) - rank(a));
+    const cell = (u, k) => (k === "taxa" ? percent(u.aceitas, u.recebidas) : k === "minutos" ? hours(u.minutos) : num(u[k]));
+    $("#linhas-atividade").innerHTML = shown.map((u) => `
+      <tr class="click" data-id="${u.id}"><td><b>${esc(u.nome)}</b><br><span class="muted">${esc(TYPES[u.classificacao] || u.classificacao)}</span></td>
+        ${COLUMNS.map(([k]) => `<td class="n">${cell(u, k)}</td>`).join("")}</tr>`).join("")
+      || `<tr><td colspan="${COLUMNS.length + 1}" class="muted">Nenhum motorista encontrado.</td></tr>`;
+    $("#linhas-atividade").querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => activityDialog(list.find((u) => String(u.id) === tr.dataset.id), from, to)));
+  };
+  const load = async () => {
+    const mine = ++request;
+    $("#de").value = from;
+    $("#ate").value = to;
+    $("#periodos").innerHTML = Object.entries(PERIODS).map(([k, [name]]) => `<button class="chip ${k === period ? "on" : ""}" data-p="${k}">${name}</button>`).join("");
+    $("#periodos").querySelectorAll("button").forEach((b) => (b.onclick = () => { period = b.dataset.p; [from, to] = PERIODS[period][1](); load(); }));
+    $("#erro-atividade").textContent = "";
+    try {
+      const rows = await rpc("adm_atividades", { p_de: from, p_ate: to });
+      if (mine !== request || !$("#totais")) return; // já pediu outro período ou saiu da aba
+      list = rows;
+    } catch (e) {
+      if (mine !== request || !$("#totais")) return;
+      list = [];
+      $("#erro-atividade").textContent = e.message;
+    }
+    const sum = (k) => list.reduce((t, u) => t + Number(u[k]), 0);
+    const active = list.filter((u) => u.recebidas || u.finalizadas || u.canceladas || u.jornadas).length;
+    $("#totais").innerHTML = tiles([["Motoristas com atividade", `${num(active)} de ${num(list.length)}`], ["Chamadas recebidas", num(sum("recebidas"))],
+      ["Aceitas", num(sum("aceitas"))], ["Taxa de aceitação", percent(sum("aceitas"), sum("recebidas"))],
+      ["Viagens feitas", num(sum("finalizadas"))], ["Viagens canceladas", num(sum("canceladas"))]]);
+    render();
+  };
+  const custom = () => {
+    if (!$("#de").value || !$("#ate").value) return;
+    [from, to] = [$("#de").value, $("#ate").value].sort();
+    period = null;
+    load();
+  };
+  $("#de").onchange = custom;
+  $("#ate").onchange = custom;
+  $("#busca-atividade").oninput = (e) => { query = e.target.value; render(); };
+  box.querySelectorAll("[data-sort]").forEach((b) => (b.onclick = () => { sort = b.dataset.sort; render(); }));
+  await load();
+}
+
+async function activityDialog(u, from, to) {
+  const dlg = $("#dialogo");
+  const other = u.canceladas - u.canceladas_passageiro - u.canceladas_motorista;
+  dlg.innerHTML = `
+    <h2 style="margin-top:0">${esc(u.nome)}</h2>
+    <p class="muted">${from === to ? plainDate(from) : `${plainDate(from)} a ${plainDate(to)}`}</p>
+    <dl>
+      <dt>Chamadas recebidas</dt><dd>${num(u.recebidas)}</dd>
+      <dt>Aceitas</dt><dd>${num(u.aceitas)} (${percent(u.aceitas, u.recebidas)})</dd>
+      <dt>Recusadas</dt><dd>${num(u.recusadas)} (${percent(u.recusadas, u.recebidas)})</dd>
+      <dt>Interesse sem a viagem</dt><dd>${num(u.interesse)}</dd>
+      <dt>Sem resposta</dt><dd>${num(u.sem_resposta)}</dd>
+      <dt>Viagens feitas</dt><dd>${num(u.finalizadas)}</dd>
+      <dt>Canceladas pelo passageiro</dt><dd>${num(u.canceladas_passageiro)}</dd>
+      <dt>Canceladas pelo motorista</dt><dd>${num(u.canceladas_motorista)}</dd>
+      ${other ? `<dt>Canceladas sem informar por quem</dt><dd>${num(other)}</dd>` : ""}
+      <dt>Jornadas</dt><dd>${num(u.jornadas)} (${hours(u.minutos)})</dd>
+    </dl>
+    <div id="detalhe"><p class="muted">Carregando…</p></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="primary" id="fechar">Fechar</button></div>`;
+  $("#fechar").onclick = () => dlg.close();
+  dlg.showModal();
+  const detail = $("#detalhe");
+  const table = (title, first, rows, name) => `<b>${title}</b><div class="scroll"><table><tr><th>${first}</th><th class="n">Chamadas</th><th class="n">Aceitas</th><th class="n">Feitas</th><th class="n">Canceladas</th></tr>
+    ${rows.map((r) => `<tr><td>${esc(name(r))}</td><td class="n">${num(r.recebidas)}</td><td class="n">${num(r.aceitas)}</td><td class="n">${num(r.finalizadas)}</td><td class="n">${num(r.canceladas)}</td></tr>`).join("")}</table></div>`;
+  try {
+    const d = await rpc("adm_atividade_motorista", { p_usuario: u.id, p_de: from, p_ate: to });
+    detail.innerHTML = d.por_dia.length
+      ? table("Por aplicativo", "Aplicativo", d.por_plataforma, (r) => PLATFORMS[r.plataforma] || r.plataforma) + "<br>" + table("Por dia", "Dia", d.por_dia, (r) => plainDate(r.dia))
+      : `<p class="muted">Nenhuma chamada ou viagem neste período.</p>`;
+  } catch (e) {
+    detail.innerHTML = `<p class="erro">${esc(e.message)}</p>`;
+  }
 }
 
 // ---------------------------------------------------------------- Usuários
@@ -357,7 +477,8 @@ async function tree(box) {
 // ---------------------------------------------------------------- Variáveis e códigos
 
 const DESCRIPTIONS = {
-  "app_config.exibir_indicacoes": "Mostra o programa de indicações e o código de divulgação para todos (o Master sempre vê).",
+  "app_config.exibir_indicacoes": "Mostra a página do programa de indicações (menu Indicações, explicação e comissões) para todos (o Master sempre vê).",
+  "app_config.exibir_codigo_indicacao": "Mostra o código pessoal de indicação e o botão Compartilhar para todos (o Master sempre vê).",
   "app_config.mapa_url": "Endereço dos quadradinhos do mapa das viagens, com {z}, {x} e {y}.",
   "app_config.gravar_caminho": "Grava o caminho das viagens (um ponto a cada 10 s).",
   "assinatura_config.valor": "Valor da assinatura mensal, em reais.",
