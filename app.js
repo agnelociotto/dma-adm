@@ -596,7 +596,7 @@ async function users(box) {
     <div class="chips" id="filtros"></div>
     <div class="card scroll"><table><thead><tr><th>Nome</th><th>Classificação · situação</th><th>Versão do app</th><th>Última atividade</th><th class="n">Ofertas 30 d</th><th class="n">Aceitas 30 d</th><th class="n">Viagens 30 d</th><th>Gravar prints</th><th>Indicado por</th><th class="n">Indicados</th></tr></thead><tbody id="linhas"></tbody></table></div>
     <p class="muted">A versão é a da última oferta lida pelo motorista. Quem ainda não leu nenhuma aparece sem versão.</p>
-    <p class="muted">Gravar prints: o app do motorista envia ao Supabase os prints das ofertas novas. Vale a partir da versão 1.13, quando ele abrir o DMA. A conta Master sempre grava.</p>
+    <p class="muted">Gravar prints: o app do motorista envia ao Supabase os prints das ofertas novas. Só para Beta teste, a partir da versão 1.13, quando ele abrir o DMA. A conta Master sempre grava.</p>
     <p class="erro" id="erro-prints"></p>`;
 
   const chips = () => {
@@ -646,10 +646,11 @@ async function users(box) {
   render();
 }
 
-/** Chave de prints do motorista: só o Master muda; a conta Master sempre grava. */
+/** Chave de prints do motorista: só o Master muda e só Beta teste pode; a conta Master sempre grava. */
 function printsCell(u) {
   const count = u.prints_30 ? `<br><span class="muted">${num(u.prints_30)} em 30 d</span>` : "";
   if (u.classificacao === "MASTER") return `<span class="muted">sempre</span>${count}`;
+  if (u.classificacao !== "BETA") return `<span class="muted">só Beta</span>${count}`;
   return `<label class="switch" style="display:inline-block"><input type="checkbox" data-prints="${u.id}" aria-label="Gravar prints de ${esc(u.nome)}" ${u.enviar_prints ? "checked" : ""} ${role === "MASTER" ? "" : "disabled"}><span></span></label>${count}`;
 }
 
