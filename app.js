@@ -594,8 +594,10 @@ async function users(box) {
   box.innerHTML = `
     <input id="busca" placeholder="Buscar nome, e-mail, telefone, código ou celular">
     <div class="chips" id="filtros"></div>
-    <div class="card scroll"><table><thead><tr><th>Nome</th><th>Classificação · situação</th><th>Versão do app</th><th>Última atividade</th><th class="n">Ofertas 30 d</th><th class="n">Aceitas 30 d</th><th class="n">Viagens 30 d</th><th>Indicado por</th><th class="n">Indicados</th></tr></thead><tbody id="linhas"></tbody></table></div>
-    <p class="muted">A versão é a da última oferta lida pelo motorista. Quem ainda não leu nenhuma aparece sem versão.</p>`;
+    <div class="card scroll"><table><thead><tr><th>Nome</th><th>Classificação · situação</th><th>Versão do app</th><th>Última atividade</th><th class="n">Ofertas 30 d</th><th class="n">Aceitas 30 d</th><th class="n">Viagens 30 d</th><th>Gravar prints</th><th>Indicado por</th><th class="n">Indicados</th></tr></thead><tbody id="linhas"></tbody></table></div>
+    <p class="muted">A versão é a da última oferta lida pelo motorista. Quem ainda não leu nenhuma aparece sem versão.</p>
+    <p class="muted">Gravar prints: o app do motorista envia ao Supabase os prints das ofertas novas. Vale a partir da versão 1.13, quando ele abrir o DMA. A conta Master sempre grava.</p>
+    <p class="erro" id="erro-prints"></p>`;
 
   const chips = () => {
     const options = [[null, `Todos (${list.length})`]];
@@ -621,12 +623,34 @@ async function users(box) {
       <tr class="click" data-id="${u.id}">
         <td><b>${esc(u.nome)}</b><br><span class="muted">${esc(u.email || "sem e-mail")}</span></td>
         <td>${u.classificacao === "COMUM" ? "" : esc(TYPES[u.classificacao] || u.classificacao) + " · "}<span class="tag ${esc(u.situacao)}">${esc(SITUATIONS[u.situacao] || u.situacao)}</span></td>
-        <td>${esc(u.versao || "—")}</td><td>${ago(u.ultima_atividade)}</td><td class="n">${num(u.ofertas_30)}</td><td class="n">${num(u.aceitas_30)}</td><td class="n">${num(u.viagens_30)}</td><td>${esc(u.indicador || "—")}</td><td class="n">${num(u.indicados)}</td>
-      </tr>`).join("") || `<tr><td colspan="9" class="muted">Ninguém com esse filtro.</td></tr>`;
+        <td>${esc(u.versao || "—")}</td><td>${ago(u.ultima_atividade)}</td><td class="n">${num(u.ofertas_30)}</td><td class="n">${num(u.aceitas_30)}</td><td class="n">${num(u.viagens_30)}</td><td class="prints">${printsCell(u)}</td><td>${esc(u.indicador || "—")}</td><td class="n">${num(u.indicados)}</td>
+      </tr>`).join("") || `<tr><td colspan="10" class="muted">Ninguém com esse filtro.</td></tr>`;
     $("#linhas").querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => userDialog(shown.find((u) => String(u.id) === tr.dataset.id), shown)));
+    $("#linhas").querySelectorAll("td.prints").forEach((td) => (td.onclick = (e) => e.stopPropagation()));
+    $("#linhas").querySelectorAll("[data-prints]").forEach((input) => (input.onchange = async () => {
+      const u = list.find((x) => String(x.id) === input.dataset.prints);
+      const on = input.checked;
+      input.disabled = true;
+      $("#erro-prints").textContent = "";
+      try {
+        await rpc("adm_prints", { p_usuario: u.id, p_ativo: on });
+        u.enviar_prints = on;
+      } catch (e) {
+        input.checked = !on;
+        $("#erro-prints").textContent = `Não deu para mudar os prints de ${u.nome}: ${e.message}`;
+      }
+      input.disabled = false;
+    }));
   };
   $("#busca").oninput = (e) => { query = e.target.value; render(); };
   render();
+}
+
+/** Chave de prints do motorista: só o Master muda; a conta Master sempre grava. */
+function printsCell(u) {
+  const count = u.prints_30 ? `<br><span class="muted">${num(u.prints_30)} em 30 d</span>` : "";
+  if (u.classificacao === "MASTER") return `<span class="muted">sempre</span>${count}`;
+  return `<label class="switch" style="display:inline-block"><input type="checkbox" data-prints="${u.id}" aria-label="Gravar prints de ${esc(u.nome)}" ${u.enviar_prints ? "checked" : ""} ${role === "MASTER" ? "" : "disabled"}><span></span></label>${count}`;
 }
 
 function userDialog(u, drivers) {
