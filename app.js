@@ -108,6 +108,7 @@ async function show() {
     return message(`Esta conta (${esc(session.email || "")}) não tem acesso ao DMA ADM. Só Master e Administrador entram.`, true);
   }
   $("#top").hidden = false;
+  $("#aba-prints").hidden = role !== "MASTER";
   $("#who").textContent = `${session.email || ""} · ${role === "MASTER" ? "Master (pode alterar)" : "Administrador (só leitura)"}`;
   openTab(location.hash.slice(1) || "painel");
 }
@@ -116,10 +117,10 @@ function message(html, withExit) {
   $("#conteudo").innerHTML = `<div class="card narrow center"><p>${html}</p>${withExit ? `<button class="ghost" onclick="logout()">Sair</button>` : ""}</div>`;
 }
 
-const TABS = { painel: dashboard, atividade: activity, usuarios: users, arvore: tree, variaveis: settings };
+const TABS = { painel: dashboard, atividade: activity, usuarios: users, prints: prints, arvore: tree, variaveis: settings };
 
 async function openTab(name) {
-  if (!TABS[name]) name = "painel";
+  if (!TABS[name] || (name === "prints" && role !== "MASTER")) name = "painel";
   location.hash = name;
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   const box = $("#conteudo");
@@ -710,6 +711,252 @@ function userDialog(u, drivers) {
       () => rpc("adm_bloquear", { p_usuario: u.id, p_ativo: !u.ativo }));
   }
   dlg.showModal();
+}
+
+// ---------------------------------------------------------------- Prints (só Master)
+
+const READ_GROUPS = { INCOMPLETA: "Incompletas", SEM_OFERTA: "Sem oferta", CORRIGIDA: "Corrigidas ou com dúvida", COMPLETA: "Completas" };
+const READ_NAMES = { INCOMPLETA: "Incompleta", SEM_OFERTA: "Sem oferta", CORRIGIDA: "Corrigida ou com dúvida", COMPLETA: "Completa" };
+const MISSING = { PRICE: "valor", PICKUP: "tempo ou km até o passageiro", TRIP: "tempo ou km da viagem", ACTION: "botão Aceitar ou Selecionar", CONSISTENCY: "distâncias que não batem" };
+const BUTTONS = { ACCEPT: "Aceitar", SELECT: "Selecionar", UNKNOWN: "não lido" };
+const READ_PAGE = 100;
+/** Parte de cima da tela que o app não lê na busca automática (EngineConfig.discoveryTopIgnoreRatio). */
+const TOP_IGNORED = 0.25;
+
+/** Correção gravada pelo app, em português. */
+function correction(code) {
+  const km = /^km_(embarque|viagem)_([\d.]+)_para_([\d.]+)$/.exec(code);
+  const where = { embarque: "até o passageiro", viagem: "da viagem" };
+  if (km) return `km ${where[km[1]]}: leu ${km[2].replace(".", ",")} e gravou ${km[3].replace(".", ",")}`;
+  return { botao_deduzido: "botão deduzido", distancias_nao_batem_com_estimativa: "distâncias não batem com a estimativa da Uber",
+    icone_no_tempo_embarque: "tirou um ícone lido como número no tempo até o passageiro", icone_no_tempo_viagem: "tirou um ícone lido como número no tempo da viagem",
+    km_embarque_pela_estimativa: "km até o passageiro calculado pela estimativa", km_viagem_pela_estimativa: "km da viagem calculado pela estimativa",
+    sem_valor_por_km: "sem R$/km na tela para conferir" }[code] || code.replace(/_/g, " ");
+}
+
+/** Baixa um print do bucket privado, com o login do Master. */
+async function fetchPrint(path) {
+  const res = await fetch(`${CFG.url}/storage/v1/object/authenticated/ofertas-prints/${path.split("/").map(encodeURIComponent).join("/")}`,
+    { headers: { apikey: CFG.anonKey, Authorization: `Bearer ${await token()}` } });
+  if (!res.ok) throw new Error(res.status >= 500 ? "O servidor não respondeu direito. Tente de novo." : "Print não encontrado. Ele pode ter sido apagado.");
+  return res.blob();
+}
+
+/** Linhas do OCR com posição na tela: {t, b: [esquerda, topo, direita, base]}. */
+const boxed = (r) => (r.linhas || []).filter((l) => Array.isArray(l.b));
+
+/**
+ * Largura da tela em que o app leu. O print é reduzido antes do envio, e a posição das linhas é a da tela original.
+ * [rows] são as leituras do mesmo celular; [ratio] é altura ÷ largura do print.
+ */
+function screenWidth(rows, ratio) {
+  const sizes = [720, 1080, 1440];
+  const fits = rows.map((r) => sizes.find((w) => boxed(r).every((l) => l.b[2] <= w * 1.03 && l.b[3] <= w * ratio * 1.03))).filter(Boolean);
+  // uma leitura solta (tela deitada) não decide pelo aparelho
+  return sizes.slice().reverse().find((w) => fits.filter((f) => f >= w).length > fits.length * 0.1) || 1080;
+}
+
+let printsState = { user: null, from: null, to: null, filter: "INCOMPLETA", boxes: true };
+
+async function prints(box) {
+  const st = printsState;
+  const drivers = (await rpc("adm_usuarios")).filter((u) => (u.classificacao === "BETA" || u.classificacao === "MASTER") && (u.prints_30 || u.enviar_prints))
+    .sort((a, b) => (a.classificacao === "MASTER") - (b.classificacao === "MASTER") || b.prints_30 - a.prints_30);
+  if (!drivers.length) {
+    box.innerHTML = `<div class="card center">Nenhum motorista com prints. Ligue Gravar prints na aba Usuários.</div>`;
+    return;
+  }
+  if (!drivers.some((u) => u.id === st.user)) st.user = drivers[0].id;
+  st.from = st.from || dayAgo(1);
+  st.to = st.to || dayAgo(0);
+  let rows = [];
+  let total = 0;
+  let current = -1;
+  let request = 0;
+  const cache = new Map(); // caminho do print → Promise<Blob>, os últimos vistos
+  let url = null;
+
+  box.innerHTML = `
+    <div class="row"><label class="date">Motorista <select id="pr-motorista">${drivers.map((u) => `<option value="${u.id}" ${u.id === st.user ? "selected" : ""}>${esc(u.nome)} (${num(u.prints_30)} em 30 dias)</option>`).join("")}</select></label>
+      <label class="date">De <input type="date" id="pr-de" value="${st.from}"></label><label class="date">Até <input type="date" id="pr-ate" value="${st.to}"></label></div>
+    <div class="chips" id="pr-filtros"></div>
+    <p class="erro" id="pr-erro"></p>
+    <div class="reader">
+      <div class="card reads" id="pr-lista" tabindex="0" aria-label="Leituras, da mais recente para a mais antiga"></div>
+      <div id="pr-tela"></div>
+      <div id="pr-dados"></div>
+    </div>
+    <p class="muted">Só o Master vê esta página. O print mostra a tela inteira do motorista, com endereços e às vezes nomes ou avisos de outros aplicativos: antes de mandar para alguém, confira o que aparece nele.
+      Setas ↑ e ↓ do teclado passam as leituras. Aqui cada leitura aparece separada, mesmo quando é do mesmo card.</p>`;
+
+  const list = () => {
+    $("#pr-lista").innerHTML = rows.map((r, i) => `<button class="read ${i === current ? "on" : ""}" data-i="${i}"><span class="row"><b style="flex:1">${r.valor != null ? money(r.valor) : "Sem valor"}</b><span class="tag g-${esc(r.grupo)}">${READ_NAMES[r.grupo] || ""}</span></span>
+        <span class="muted">${new Date(r.lida_em).toLocaleString(BR, { timeZone: ZONE, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })} · ${esc([r.plataforma ? PLATFORMS[r.plataforma] || r.plataforma : "", r.categoria].filter(Boolean).join(" · ") || "app não identificado")}</span></button>`).join("")
+      + (rows.length < total ? `<button class="ghost" id="pr-mais" style="width:100%;margin-top:8px">Mostrar mais (${num(rows.length)} de ${num(total)})</button>` : "")
+      || `<p class="muted">Nenhuma leitura com print neste filtro.</p>`;
+    $("#pr-lista").querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => select(Number(b.dataset.i))));
+    if ($("#pr-mais")) $("#pr-mais").onclick = () => load(true);
+  };
+
+  const details = (r) => {
+    const missing = r.faltando || [];
+    const row = (name, value, bad) => `<dt>${name}</dt><dd${bad ? ' class="falta"' : ""}>${value == null || value === "" ? "não lido" : esc(value)}</dd>`;
+    const legOf = (min, km) => (min == null && km == null ? null : `${min == null ? "tempo não lido" : `${num(min)} min`} · ${km == null ? "km não lido" : `${decimal(km)} km`}`);
+    const notes = (r.correcoes || []).map(correction);
+    $("#pr-dados").innerHTML = `
+      <div class="card"><div class="row"><b style="flex:1">O que o app gravou</b><span class="tag g-${esc(r.grupo)}">${READ_NAMES[r.grupo]}</span></div>
+        ${missing.length ? `<p class="falta">Faltou: ${esc(missing.map((m) => MISSING[m] || m).join(", "))}.</p>` : ""}
+        ${r.grupo === "SEM_OFERTA" ? `<p class="muted">O app entendeu que não havia oferta nesta tela.</p>` : `<dl>
+          ${row("Aplicativo", r.plataforma ? PLATFORMS[r.plataforma] || r.plataforma : null)}
+          ${row("Categoria", r.categoria, !r.categoria)}
+          ${row("Valor", r.valor != null ? money(r.valor) : null, missing.includes("PRICE"))}
+          ${r.dinamico ? row("Dinâmico", money(r.dinamico)) : ""}
+          ${row("Até o passageiro", legOf(r.embarque_min, r.embarque_km), missing.includes("PICKUP"))}
+          ${row("Endereço de embarque", r.endereco_embarque)}
+          ${row("Viagem", legOf(r.viagem_min, r.viagem_km), missing.includes("TRIP"))}
+          ${row("Endereço de destino", r.endereco_destino)}
+          ${r.paradas ? row("Paradas", num(r.paradas)) : ""}
+          ${r.destino_min != null ? row("Minutos do destino", num(r.destino_min)) : ""}
+          ${row("Botão", BUTTONS[r.botao] || r.botao, missing.includes("ACTION"))}
+          ${row("R$/km e R$/h", r.por_km != null ? `${money(r.por_km)} · ${optMoney(r.por_hora)}` : "não calculado")}
+          ${r.est_por_km != null ? row("R$/km escrito na tela", money(r.est_por_km)) : ""}</dl>`}
+        ${notes.length ? `<b>O que o app corrigiu ou estranhou</b><ul>${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+        <p class="muted">${r.manual ? "Leitura pelo botão" : "Leitura automática"}${r.duracao_ms != null ? ` em ${decimal(r.duracao_ms / 1000)} s` : ""} · versão ${esc(r.versao || "—")} · ${esc(r.celular || "—")} · código ${esc(r.id.slice(0, 8))}</p></div>
+      <div class="card"><b>Texto lido na tela</b> <span class="muted">passe o mouse para achar no print</span>
+        <div class="lines">${(r.linhas || []).map((l, i) => `<div data-l="${i}">${esc(l.t)}</div>`).join("") || `<span class="muted">Nada foi lido.</span>`}</div>
+        ${r.texto ? `<details><summary>Texto do card usado na conta</summary><pre>${esc(r.texto)}</pre></details>` : ""}</div>`;
+  };
+
+  const drawBoxes = (r, img) => {
+    const layer = $("#pr-caixas");
+    const ratio = img.naturalHeight / img.naturalWidth;
+    layer.innerHTML = "";
+    if (ratio < 1) return; // tela deitada: a posição não é confiável
+    const width = screenWidth(rows.filter((x) => x.celular === r.celular), ratio);
+    const height = width * ratio;
+    const pct = (v, of) => `${(v * 100) / of}%`;
+    const lines = r.linhas || [];
+    let html = "";
+    // Se nada acima da linha foi lido, a leitura ficou só com os 75% de baixo.
+    if (!r.manual && boxed(r).length && boxed(r).every((l) => l.b[1] >= height * (TOP_IGNORED - 0.02))) {
+      html += `<div class="cut" style="height:${TOP_IGNORED * 100}%"><span>Parte que o app não leu</span></div>`;
+    }
+    lines.forEach((l, i) => {
+      if (Array.isArray(l.b)) html += `<i data-b="${i}" title="${esc(l.t)}" style="left:${pct(l.b[0], width)};top:${pct(l.b[1], height)};width:${pct(l.b[2] - l.b[0], width)};height:${pct(l.b[3] - l.b[1], height)}"></i>`;
+    });
+    layer.innerHTML = html;
+    const link = (i, on) => {
+      layer.querySelector(`[data-b="${i}"]`)?.classList.toggle("on", on);
+      box.querySelector(`[data-l="${i}"]`)?.classList.toggle("on", on);
+    };
+    box.querySelectorAll("[data-l], [data-b]").forEach((el) => {
+      const i = el.dataset.l ?? el.dataset.b;
+      el.onmouseenter = () => link(i, true);
+      el.onmouseleave = () => link(i, false);
+    });
+  };
+
+  const getPrint = (path) => {
+    if (!cache.has(path)) {
+      const p = fetchPrint(path);
+      p.catch(() => cache.delete(path));
+      cache.set(path, p);
+      if (cache.size > 12) cache.delete(cache.keys().next().value);
+    }
+    return cache.get(path);
+  };
+
+  const select = async (i) => {
+    if (!rows[i]) return;
+    current = i;
+    const r = rows[i];
+    $("#pr-lista").querySelectorAll("[data-i]").forEach((b) => b.classList.toggle("on", Number(b.dataset.i) === i));
+    $("#pr-lista").querySelector(".on")?.scrollIntoView({ block: "nearest" });
+    details(r);
+    const screen = $("#pr-tela");
+    screen.innerHTML = `<div class="card center muted">Abrindo o print…</div>`;
+    let blob;
+    try {
+      blob = await getPrint(r.print);
+    } catch (e) {
+      if (rows[current] === r && box.contains(screen)) screen.innerHTML = `<div class="card center"><p class="erro">${esc(e.message)}</p></div>`;
+      return;
+    }
+    if (rows[current] !== r || !box.contains(screen)) return; // já abriu outra leitura ou saiu da aba
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(blob);
+    screen.innerHTML = `
+      <div class="row"><button class="ghost" id="pr-ant" ${i ? "" : "disabled"}>‹ Mais nova</button><button class="ghost" id="pr-prox" ${i < rows.length - 1 ? "" : "disabled"}>Mais antiga ›</button>
+        <label class="row date" style="flex:1"><input type="checkbox" id="pr-marcar" style="width:auto;margin:0" ${st.boxes ? "checked" : ""}>Marcar o que foi lido</label></div>
+      <div class="shot"><img id="pr-img" alt="Print da tela do motorista"><div id="pr-caixas" ${st.boxes ? "" : "hidden"}></div></div>
+      <div class="row"><button class="ghost" id="pr-copiar">Copiar imagem</button><a class="ghost" id="pr-baixar" download="print-${esc(r.id.slice(0, 8))}.jpg" href="${url}">Baixar</a><span class="muted" id="pr-aviso" role="status"></span></div>`;
+    const img = $("#pr-img");
+    img.onload = () => drawBoxes(r, img);
+    img.src = url;
+    $("#pr-ant").onclick = () => select(i - 1);
+    $("#pr-prox").onclick = () => select(i + 1);
+    $("#pr-marcar").onchange = (e) => { st.boxes = e.target.checked; $("#pr-caixas").hidden = !st.boxes; };
+    $("#pr-copiar").onclick = async () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext("2d").drawImage(img, 0, 0);
+        // a área de transferência só aceita PNG
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": new Promise((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error("imagem vazia"))), "image/png")) })]);
+        if ($("#pr-aviso")) $("#pr-aviso").textContent = `Copiada. Cole com Ctrl+V. Código da leitura: ${r.id.slice(0, 8)}`;
+      } catch (e) {
+        if ($("#pr-aviso")) $("#pr-aviso").textContent = "O navegador não deixou copiar. Use Baixar.";
+      }
+    };
+    if (rows[i + 1]) getPrint(rows[i + 1].print).catch(() => {}); // a próxima abre na hora
+  };
+
+  const load = async (more) => {
+    const mine = ++request;
+    $("#pr-erro").textContent = "";
+    if (!more) {
+      rows = [];
+      current = -1;
+      $("#pr-lista").innerHTML = `<p class="muted">Carregando…</p>`;
+      $("#pr-tela").innerHTML = "";
+      $("#pr-dados").innerHTML = "";
+    }
+    let d;
+    try {
+      d = await rpc("adm_leituras", { p_usuario: st.user, p_de: st.from, p_ate: st.to, p_filtro: st.filter, p_limite: READ_PAGE, p_pular: rows.length });
+    } catch (e) {
+      if (mine !== request || !$("#pr-lista")) return;
+      $("#pr-erro").textContent = e.message;
+      if (!more) $("#pr-lista").innerHTML = "";
+      return;
+    }
+    if (mine !== request || !$("#pr-lista")) return; // já pediu outro filtro ou saiu da aba
+    total = d.total;
+    rows = rows.concat(d.leituras);
+    const all = Object.values(d.por_grupo).reduce((t, n) => t + n, 0);
+    $("#pr-filtros").innerHTML = [...Object.keys(READ_GROUPS).map((k) => [k, `${READ_GROUPS[k]} (${num(d.por_grupo[k])})`]), [null, `Todas (${num(all)})`]]
+      .map(([k, name]) => `<button class="chip ${k === st.filter ? "on" : ""}" data-g="${k ?? ""}">${name}</button>`).join("");
+    $("#pr-filtros").querySelectorAll("button").forEach((b) => (b.onclick = () => { st.filter = b.dataset.g || null; load(false); }));
+    list();
+    if (!more && rows.length) await select(0);
+  };
+  $("#pr-lista").onkeydown = (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    select(current + (e.key === "ArrowDown" ? 1 : -1));
+  };
+  $("#pr-motorista").onchange = (e) => { st.user = Number(e.target.value); load(false); };
+  const period = () => {
+    if (!$("#pr-de").value || !$("#pr-ate").value) return;
+    [st.from, st.to] = [$("#pr-de").value, $("#pr-ate").value].sort();
+    $("#pr-de").value = st.from;
+    $("#pr-ate").value = st.to;
+    load(false);
+  };
+  $("#pr-de").onchange = period;
+  $("#pr-ate").onchange = period;
+  await load(false);
 }
 
 // ---------------------------------------------------------------- Indicações
