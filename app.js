@@ -457,8 +457,8 @@ async function offersPage(u, from, to, back, drivers = [u]) {
   const line = (o) => {
     const extras = extrasOf(o);
     const after = afterOf(o);
-    return `<tr>
-      <td style="white-space:nowrap">${dateTime(o.lida_em)}</td>
+    return `<tr class="${o.print ? "has-print" : ""}"${o.print ? ` data-oferta="${esc(o.id)}"` : ""}>
+      <td style="white-space:nowrap">${dateTime(o.lida_em)}${role !== "MASTER" ? "" : o.print ? `<br><button class="see-print">Ver print</button>` : `<br><span class="muted">Sem print gravado</span>`}</td>
       <td><b>${esc(o.categoria || "Não lida")}</b><br><span class="muted">${esc([PLATFORMS[o.plataforma] || o.plataforma, extras].filter(Boolean).join(" · "))}</span></td>
       <td class="n"><b>${optMoney(o.valor)}</b></td>
       <td class="n"><b class="${note[o.nota_km] || ""}">${optMoney(o.por_km)}</b>${limits(o.km_min, o.km_meta)}</td>
@@ -508,7 +508,7 @@ async function offersPage(u, from, to, back, drivers = [u]) {
     e.preventDefault();
     move(e.key === "ArrowLeft" ? -1 : 1);
   };
-  cards.onclick = (e) => {
+  cards.onclick = $("#of-linhas").onclick = (e) => {
     const card = e.target.closest("[data-oferta]");
     if (!card || String(getSelection())) return; // selecionando um texto do card
     const o = rows.find((r) => r.id === card.dataset.oferta);
