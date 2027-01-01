@@ -441,7 +441,7 @@ async function offersPage(u, from, to, back, drivers = [u]) {
     <div class="center" style="padding:14px"><button class="ghost" id="of-mais" hidden>Mostrar mais</button></div>
     <p class="muted">Leituras repetidas do mesmo card aparecem uma vez, e oferta sem resposta conta como recusada. R$/km e R$/h contam também o trajeto até o passageiro.
       Cores, mínimos, metas, combustível e lucro usam as preferências que o motorista tinha na hora da oferta. Lucro estimado é o valor menos o combustível; sem preço ou consumo nas preferências, não dá para calcular.
-      Os endereços não aparecem aqui, para proteger os passageiros.</p>`;
+      Os endereços não aparecem aqui, para proteger os passageiros.${role === "MASTER" ? " O print mostra a tela inteira do motorista, com os endereços: só o Master pode abrir." : ""}</p>`;
   $("#voltar").onclick = () => openTab(back);
   const go = (step) => () => offersPage(drivers[drivers.indexOf(u) + step], from, to, back, drivers);
   if ($("#of-anterior")) { $("#of-anterior").onclick = go(-1); $("#of-proximo").onclick = go(1); }
@@ -472,7 +472,7 @@ async function offersPage(u, from, to, back, drivers = [u]) {
   const offerCard = (o) => {
     const extras = extrasOf(o);
     const after = afterOf(o);
-    return `<article class="card offer ${esc(o.acao)}">
+    return `<article class="card offer ${esc(o.acao)}${o.print ? " has-print" : ""}"${o.print ? ` data-oferta="${esc(o.id)}"` : ""}>
       <div class="row"><span class="muted" style="flex:1">${dateTime(o.lida_em)}</span><span class="tag ${esc(o.acao)}">${esc(ACTIONS[o.acao] || o.acao)}</span></div>
       <div><b>${esc(o.categoria || "Categoria não lida")}</b> <span class="muted">${esc(PLATFORMS[o.plataforma] || o.plataforma)}</span></div>
       <div class="price">${optMoney(o.valor)}</div>
@@ -484,6 +484,7 @@ async function offersPage(u, from, to, back, drivers = [u]) {
         <dt>Lucro estimado</dt><dd>${optMoney(o.lucro)}</dd>
         ${o.lucro_km != null ? `<dt>Lucro por km e hora</dt><dd>${money(o.lucro_km)} · ${optMoney(o.lucro_hora)}</dd>` : ""}</dl>
       ${extras ? `<div class="muted">${esc(extras)}</div>` : ""}${after ? `<div class="muted">${esc(after)}</div>` : ""}
+      ${role !== "MASTER" ? "" : o.print ? `<button class="see-print">Ver print</button>` : `<div class="muted">Sem print gravado</div>`}
     </article>`;
   };
   const cards = $("#of-cards");
@@ -506,6 +507,12 @@ async function offersPage(u, from, to, back, drivers = [u]) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     move(e.key === "ArrowLeft" ? -1 : 1);
+  };
+  cards.onclick = (e) => {
+    const card = e.target.closest("[data-oferta]");
+    if (!card || String(getSelection())) return; // selecionando um texto do card
+    const o = rows.find((r) => r.id === card.dataset.oferta);
+    if (o) offerPrint(o);
   };
   $("#of-esq").onclick = () => move(-1);
   $("#of-dir").onclick = () => move(1);
@@ -583,6 +590,28 @@ async function offersPage(u, from, to, back, drivers = [u]) {
   $("#of-mais").onclick = () => load(true);
   window.scrollTo(0, 0);
   await Promise.all([summary(), load(false)]);
+}
+
+/** Print da oferta clicada no carrossel. Fecha no botão, no Esc ou clicando fora. */
+async function offerPrint(o) {
+  const dlg = $("#dialogo");
+  let url = null;
+  dlg.innerHTML = `
+    <div class="row"><div style="flex:1"><b>${esc(o.categoria || "Categoria não lida")} · ${optMoney(o.valor)}</b><br><span class="muted">${dateTime(o.lida_em)} · leitura ${esc(o.id.slice(0, 8))}</span></div><button class="primary" id="fechar">Fechar</button></div>
+    <div class="shot" id="print-oferta"><p class="muted center">Abrindo o print…</p></div>`;
+  const shot = $("#print-oferta");
+  $("#fechar").onclick = () => dlg.close();
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+  dlg.onclose = () => { dlg.onclick = dlg.onclose = null; if (url) URL.revokeObjectURL(url); };
+  dlg.showModal();
+  try {
+    const blob = await fetchPrint(o.print);
+    if (!dlg.open || !dlg.contains(shot)) return; // já fechou ou abriu outra
+    url = URL.createObjectURL(blob);
+    shot.innerHTML = `<img alt="Print da tela do motorista na hora da oferta" src="${url}">`;
+  } catch (e) {
+    shot.innerHTML = `<p class="erro center">${esc(e.message)}</p>`;
+  }
 }
 
 // ---------------------------------------------------------------- Usuários

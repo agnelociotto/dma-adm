@@ -82,6 +82,9 @@ summary { cursor: pointer; }
 .wide { max-width: 1400px; }
 .carousel { position: relative; display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 10px 0; }
 .offer { flex: 0 0 280px; max-width: 100%; scroll-snap-align: start; border-top: 4px solid var(--line); }
+.offer.has-print { cursor: pointer; }
+.offer.has-print:hover { border-color: var(--accent); }
+.see-print { border: 0; background: none; padding: 6px 0 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .offer.ACEITA { border-top-color: var(--ok); }
 .offer.RECUSADA { border-top-color: var(--bad); }
 .offer.INTERESSE { border-top-color: var(--warn); }
